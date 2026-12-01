@@ -225,3 +225,10 @@ export function periodRange(sp, ym, from = '', to = '') {
 /** 기간 안의 내역 (from/to 가 없으면 끝없음) */
 export const inRange = (entries, from, to) =>
   entries.filter((e) => (!from || String(e.entry_date) >= from) && (!to || String(e.entry_date) <= to));
+
+/**
+ * 그 날까지의 누적 남은 돈 (지난달에서 이월된 돈 포함): 처음부터 date 까지의 수입 − 지출.
+ * date 를 포함함. 미래 날짜면 그때까지 예정된 내역도 들어감.
+ */
+export const balanceUntil = (entries, date) =>
+  entries.reduce((s, e) => (String(e.entry_date).slice(0, 10) <= date ? s + (e.kind === 'income' ? 1 : -1) * (Number(e.amount) || 0) : s), 0);
