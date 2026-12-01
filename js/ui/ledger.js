@@ -5,10 +5,10 @@ import { prefs } from '../prefs.js';
 import * as A from '../actions.js';
 import { openSheet, closeSheet, confirmDialog } from './sheet.js';
 import { esc, toast, errMsg, memberById, deviceMemberId } from './components.js';
-import { EXPENSE_CATS, INCOME_CATS, catIcon, won, compactWon, parseAmount, inMonth, summarize, summarizeAsOf, byCategory, byMode, dailyTotals, byDate, visibilityOf, repeatLabel, repeatOccurrences, horizonOf, SHIFT_LABEL, weekName, weekOfMonth, searchEntries, periodRange, inRange } from '../logic/ledger.js';
+import { EXPENSE_CATS, INCOME_CATS, catIcon, won, compactWon, parseAmount, inMonth, summarize, balanceUntil, byCategory, byMode, dailyTotals, byDate, visibilityOf, repeatLabel, repeatOccurrences, horizonOf, SHIFT_LABEL, weekName, weekOfMonth, searchEntries, periodRange, inRange } from '../logic/ledger.js';
 import { holidayName, holidaysOf, LUNAR_UNTIL } from '../logic/holidays.js';
 import { repeatSection, repeatNotReady, syncRep, monthlyRule } from './repeat.js';
-import { todayISO, parts, pad, labelDate, longDate, addDays, startOfWeekSun, eachDay, KO_DOW, dow, shortDate } from '../logic/dates.js';
+import { todayISO, parts, pad, labelDate, longDate, addDays, startOfWeekSun, eachDay, KO_DOW, dow, shortDate, daysInMonth } from '../logic/dates.js';
 
 const view = { y: null, m: null, mode: 'all', selected: null, q: '', sp: 'month', from: '', to: '', cat: null }; // cat: 통계에서 누른 분류 { kind, category } // q: 검색어, sp: 검색 기간(기본 보고 있는 달)
 const PERIODS = [
@@ -81,13 +81,20 @@ export function renderLedger() {
   const month = inMonth(state.ledger, ym);
   const sum = summarize(month);
   const today0 = todayISO();
-  const asOf = summarizeAsOf(month, today0);
   const thisYm = today0.slice(0, 7);
   const signed = (n) => `${n < 0 ? '-' : ''}${won(Math.abs(n))}`;
-  // 남은 돈: 이번 달은 오늘까지, 지난 달은 그 달 전체, 다음 달 이후는 '예정'
-  // 달력에서 날짜를 골랐으면: 그 달 1일부터 그 날까지의 남은 돈 (미래면 예정 내역까지 넣은 예상)
+  // 남은 돈은 지난달에서 이월된 돈까지 이어서 계산 (처음부터 그 날까지의 수입 − 지출)
+  //  - 이번 달: 오늘까지 (+ 이번 달 남은 예정 내역까지 넣은 금액을 작게)
+  //  - 지난 달: 그 달 말일까지, 다음 달 이후: 그 달 말일까지 예정 포함
+  //  - 달력에서 날짜를 골랐으면: 그 날까지 (미래면 예정 내역 포함 예상)
+  const monthStart = `${ym}-01`;
+  const monthEnd = `${ym}-${pad(daysInMonth(view.y, view.m))}`;
+  const carry = balanceUntil(state.ledger, addDays(monthStart, -1)); // 지난달까지 남은 돈
+  const carrySub = carry ? [`이월 ${carry < 0 ? '-' : ''}${compactWon(carry)}`] : [];
   const selDay = view.selected && view.selected.slice(0, 7) === ym ? view.selected : null;
-  const selBal = selDay ? summarizeAsOf(month, selDay).now.balance : null;
+  const selBal = selDay ? balanceUntil(state.ledger, selDay) : null;
+  const nowBal = balanceUntil(state.ledger, today0);
+  const endBal = balanceUntil(state.ledger, monthEnd);
   const bal = selDay
     ? {
         label: selDay > today0 ? '남은 돈 예상' : '남은 돈',
@@ -95,14 +102,15 @@ export function renderLedger() {
         subs: [`${Number(selDay.slice(5, 7))}/${Number(selDay.slice(8))}${selDay === today0 ? '(오늘)' : ''} 기준`, ...(selDay > today0 ? ['예정 내역 포함'] : [])],
       }
     : ym < thisYm
-      ? { label: '남은 돈', value: signed(asOf.total.balance), subs: [] }
+      ? { label: '남은 돈', value: signed(endBal), subs: [`${view.m}월 말 기준`, ...carrySub] }
       : ym > thisYm
-        ? { label: '남은 돈', value: signed(asOf.total.balance), subs: ['예정'] }
+        ? { label: '남은 돈 예상', value: signed(endBal), subs: [`${view.m}월 말 · 예정 포함`] }
         : {
             label: '남은 돈',
-            value: signed(asOf.now.balance),
-            subs: ['오늘 기준', ...(asOf.hasPlanned ? [`예정 포함 ${asOf.total.balance < 0 ? '-' : ''}${compactWon(asOf.total.balance)}`] : [])],
+            value: signed(nowBal),
+            subs: ['오늘 기준', ...carrySub, ...(endBal !== nowBal ? [`예정 포함 ${endBal < 0 ? '-' : ''}${compactWon(endBal)}`] : [])],
           };
+  const balNeg = (selDay ? selBal : ym === thisYm ? nowBal : endBal) < 0;
   const catKind = view.mode === 'income' ? 'income' : 'expense';
   const cats = byCategory(month, catKind);
   const max = cats[0]?.amount || 1;
@@ -181,7 +189,7 @@ export function renderLedger() {
   <div class="lg-sum">
     <div><small>수입</small><b class="income">${won(sum.income)}</b></div>
     <div><small>지출</small><b class="expense">${won(sum.expense)}</b></div>
-    <div class="lg-bal${selDay ? ' picked' : ''}"><small>${bal.label}</small><b class="${(selDay ? selBal < 0 : asOf.now.balance < 0 && ym === thisYm) ? 'expense' : ''}">${bal.value}</b>${bal.subs.map((s) => `<em>${esc(s)}</em>`).join('')}</div>
+    <div class="lg-bal${selDay ? ' picked' : ''}"><small>${bal.label}</small><b class="${balNeg ? 'expense' : ''}">${bal.value}</b>${bal.subs.map((s) => `<em>${esc(s)}</em>`).join('')}</div>
   </div>
   <div class="seg wide lg-mode" role="tablist">${MODES.map(
     (x) => `<button class="${view.mode === x.id ? 'on' : ''}" data-act="ledger-mode" data-v="${x.id}" role="tab" aria-selected="${view.mode === x.id}">${x.label}</button>`
